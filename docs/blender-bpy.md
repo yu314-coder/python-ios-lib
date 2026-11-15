@@ -204,6 +204,15 @@ keep that first compile manageable. **CPU** (`scene.cycles.device = "CPU"`) has
 no compile wait and is often *faster for small stills* — the GPU wins as
 resolution/samples grow.
 
+**Denoiser memory:** Cycles never gives OpenImageDenoise a memory limit, so
+stock OIDN denoises a whole frame up to 2160×2160 as one tile (about 1.15 GB at
+1920×1080 with the Accurate prefilter). This build caps OIDN's tile at
+1024×1024 px (`UNetFilter::defaultMaxTileSize`): the same 1080p Cycles render
+peaked 586 MB lower (2,783 → 2,197 MB), took the same time, and its image is
+within 1/255 of the untiled one. On iPadOS, where an app that runs out of
+memory is closed, the Metal path-state share can be capped the same way with
+`CYCLES_METAL_WORKING_SET_PERCENT` (Blender reads it at every render).
+
 In CodeBench you usually don't write any of the render/preview plumbing: the
 bundled startup handler shows a **tqdm progress bar** during every render and
 opens the **interactive viewer** (orbit + a "Rendered" toggle) automatically —
