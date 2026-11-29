@@ -3,7 +3,7 @@
 # Resumable source-of-truth for the OfflinAi Blender port. See PLAN.md.
 set -e
 cd "$(dirname "$0")"
-export DEVELOPER_DIR=/Volumes/D/Xcode.app/Contents/Developer TMPDIR=/Volumes/D/tmp
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer TMPDIR=/Volumes/D/tmp
 PREFIX="$PWD/deps-install"
 PYROOT=/Volumes/D/OfflinAi/Frameworks/Python.xcframework/ios-arm64
 

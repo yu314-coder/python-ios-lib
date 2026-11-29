@@ -13,7 +13,7 @@
 set -e
 set -o pipefail   # so a failed host-tool build in a pipe isn't masked by tail
 cd "$(dirname "$0")"
-export DEVELOPER_DIR=/Volumes/D/Xcode.app/Contents/Developer TMPDIR=/Volumes/D/tmp
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer TMPDIR=/Volumes/D/tmp
 B=build/blender
 
 echo "== [1/3] reconfigure WITHOUT HOST_TOOLS_DIR (expose native generator rules) =="
@@ -23,6 +23,11 @@ echo "   done ($(grep -c 'Generating done' "$B"/host_toggle_off.log))"
 echo "== [2/3] build host generators =="
 export HOST_EXTRA_LIBS="$PWD/build/host-fmt/libfmt.a"
 python3 build_host_tools.py bin/makesdna.app/makesdna   makesdna    | tail -1
+# makesrna's sources include dna_type_offsets.h, which makesdna writes. A fresh
+# build tree has none yet, so run the host makesdna with the build's own arguments.
+( cd "$B" && mkdir -p source/blender/makesdna/intern && \
+  eval "$(ninja -t commands source/blender/makesdna/intern/dna.cc | tail -1 | \
+          sed "s#$PWD/bin/makesdna.app/makesdna#$PWD/../host-tools/makesdna#")" )
 python3 build_host_tools.py bin/datatoc.app/datatoc     datatoc     | tail -1
 python3 build_host_tools.py bin/shader_tool.app/shader_tool shader_tool | tail -1
 python3 build_host_tools.py bin/makesrna.app/makesrna   makesrna    | tail -1

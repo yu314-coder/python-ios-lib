@@ -1,0 +1,382 @@
+diff --git a/source/blender/editors/sculpt_paint/mesh/sculpt.cc b/source/blender/editors/sculpt_paint/mesh/sculpt.cc
+index 29f6b778..6b67e48f 100644
+--- a/source/blender/editors/sculpt_paint/mesh/sculpt.cc
++++ b/source/blender/editors/sculpt_paint/mesh/sculpt.cc
+@@ -3553,7 +3553,9 @@ static void do_brush_action(const Depsgraph &depsgraph,
+    * TODO: See #141417
+    */
+   const bool external_engine = ss.rv3d && ss.rv3d->view_render != nullptr;
+-  if (external_engine) {
++  /* iOS: nothing draws the Paint BVH here, and it is the drawing between a stroke's mouse moves
++   * that brings the normals up to date for the next dab. */
++  if (external_engine || G.background) {
+     bke::pbvh::Tree &pbvh = *bke::object::pbvh_get(ob);
+     bke::pbvh::update_normals(depsgraph, ob, pbvh);
+   }
+@@ -5921,6 +5923,12 @@ bool SculptPaintStroke::test_start(wmOperator *op, const float mouse[2])
+ 
+     ED_view3d_init_mats_rv3d(&ob, this->vc.rv3d);
+ 
++    if (G.background) {
++      /* iOS: no paint cursor is drawn, and it is the cursor that keeps the session's cursor
++       * location, normal and radius up to date. Do its update here, where the stroke starts. */
++      cursor_geometry_info_update(*this->depsgraph, *paint, sculpt_, this->vc, base_, mouse, true);
++    }
++
+     stroke_cache_init(mouse);
+     if (brush && brush_type_is_paint(brush->sculpt_brush_type)) {
+       BKE_curvemapping_init(brush->curve_rand_hue);
+diff --git a/source/blender/editors/sculpt_paint/mesh/sculpt_cloth.cc b/source/blender/editors/sculpt_paint/mesh/sculpt_cloth.cc
+index 1852635c..d47479bb 100644
+--- a/source/blender/editors/sculpt_paint/mesh/sculpt_cloth.cc
++++ b/source/blender/editors/sculpt_paint/mesh/sculpt_cloth.cc
+@@ -2316,9 +2316,7 @@ static void apply_filter_forces_bmesh(const Depsgraph &depsgraph,
+   }
+ }
+ 
+-static wmOperatorStatus sculpt_cloth_filter_modal(bContext *C,
+-                                                  wmOperator *op,
+-                                                  const wmEvent *event)
++static void sculpt_cloth_filter_step(bContext *C, wmOperator *op, const float len)
+ {
+   Object &object = *CTX_data_active_object(C);
+   Depsgraph *depsgraph = CTX_data_depsgraph_pointer(C);
+@@ -2327,20 +2325,7 @@ static wmOperatorStatus sculpt_cloth_filter_modal(bContext *C,
+   const ClothFilterType filter_type = ClothFilterType(RNA_enum_get(op->ptr, "type"));
+   float filter_strength = RNA_float_get(op->ptr, "strength");
+ 
+-  if (event->type == LEFTMOUSE && event->val == KM_RELEASE) {
+-    MEM_delete(ss.filter_cache);
+-    ss.filter_cache = nullptr;
+-    undo::push_end(object);
+-    flush_update_done(C, object, UpdateType::Position);
+-    return OPERATOR_FINISHED;
+-  }
+-
+-  if (event->type != MOUSEMOVE) {
+-    return OPERATOR_RUNNING_MODAL;
+-  }
+-
+-  const float len = event->prev_press_xy[0] - event->xy[0];
+-  filter_strength = filter_strength * -len * 0.001f * UI_SCALE_FAC;
++  filter_strength = filter_strength * -len * 0.001f * (UI_SCALE_FAC > 0.0f ? UI_SCALE_FAC : 1.0f);
+ 
+   vert_random_access_ensure(object);
+ 
+@@ -2442,12 +2427,36 @@ static wmOperatorStatus sculpt_cloth_filter_modal(bContext *C,
+   do_simulation_step(*depsgraph, sd, object, *ss.filter_cache->cloth_sim, node_mask);
+ 
+   flush_update_step(C, UpdateType::Position);
++}
++
++static void sculpt_cloth_filter_end(bContext *C)
++{
++  Object &object = *CTX_data_active_object(C);
++  SculptSession &ss = *object.runtime->sculpt_session;
++  MEM_delete(ss.filter_cache);
++  ss.filter_cache = nullptr;
++  undo::push_end(object);
++  flush_update_done(C, object, UpdateType::Position);
++}
++
++static wmOperatorStatus sculpt_cloth_filter_modal(bContext *C,
++                                                  wmOperator *op,
++                                                  const wmEvent *event)
++{
++  if (event->type == LEFTMOUSE && event->val == KM_RELEASE) {
++    sculpt_cloth_filter_end(C);
++    return OPERATOR_FINISHED;
++  }
++
++  if (event->type != MOUSEMOVE) {
++    return OPERATOR_RUNNING_MODAL;
++  }
++
++  sculpt_cloth_filter_step(C, op, float(event->prev_press_xy[0] - event->xy[0]));
+   return OPERATOR_RUNNING_MODAL;
+ }
+ 
+-static wmOperatorStatus sculpt_cloth_filter_invoke(bContext *C,
+-                                                   wmOperator *op,
+-                                                   const wmEvent *event)
++static wmOperatorStatus sculpt_cloth_filter_start(bContext *C, wmOperator *op, const float2 mval_fl)
+ {
+   const Scene &scene = *CTX_data_scene(C);
+   Object &ob = *CTX_data_active_object(C);
+@@ -2464,7 +2473,6 @@ static wmOperatorStatus sculpt_cloth_filter_invoke(bContext *C,
+   const ClothFilterType filter_type = ClothFilterType(RNA_enum_get(op->ptr, "type"));
+ 
+   /* Update the active vertex */
+-  float2 mval_fl{float(event->mval[0]), float(event->mval[1])};
+   cursor_geometry_info_update(C, mval_fl, false);
+ 
+   /* Needs mask data to be available as it is used when solving the constraints. */
+@@ -2520,10 +2528,57 @@ static wmOperatorStatus sculpt_cloth_filter_invoke(bContext *C,
+ 
+   ss.filter_cache->orientation = filter::FilterOrientation(RNA_enum_get(op->ptr, "orientation"));
+ 
++  return OPERATOR_PASS_THROUGH;
++}
++
++static wmOperatorStatus sculpt_cloth_filter_invoke(bContext *C,
++                                                   wmOperator *op,
++                                                   const wmEvent *event)
++{
++  const wmOperatorStatus ret = sculpt_cloth_filter_start(
++      C, op, float2(float(event->mval[0]), float(event->mval[1])));
++  if (ret != OPERATOR_PASS_THROUGH) {
++    return ret;
++  }
+   WM_event_add_modal_handler(C, op);
+   return OPERATOR_RUNNING_MODAL;
+ }
+ 
++/* iOS: the filter as one call. "event_history" is the drag: the first element has the region
++ * position ("mouse") and the window position ("mouse_event") of the press, each later one the
++ * window position of a mouse move. */
++static wmOperatorStatus sculpt_cloth_filter_exec(bContext *C, wmOperator *op)
++{
++  if (RNA_collection_length(op->ptr, "event_history") < 1) {
++    return OPERATOR_CANCELLED;
++  }
++  float2 start_mouse(0.0f);
++  bool first = true;
++  wmOperatorStatus ret = OPERATOR_CANCELLED;
++  RNA_BEGIN (op->ptr, item, "event_history") {
++    float2 mouse;
++    RNA_float_get_array(&item, "mouse_event", mouse);
++    if (first) {
++      first = false;
++      start_mouse = mouse;
++      float2 mval_fl;
++      RNA_float_get_array(&item, "mouse", mval_fl);
++      ret = sculpt_cloth_filter_start(C, op, mval_fl);
++      if (ret != OPERATOR_PASS_THROUGH) {
++        break;
++      }
++      continue;
++    }
++    sculpt_cloth_filter_step(C, op, start_mouse[0] - mouse[0]);
++  }
++  RNA_END;
++  if (ret != OPERATOR_PASS_THROUGH) {
++    return ret;
++  }
++  sculpt_cloth_filter_end(C);
++  return OPERATOR_FINISHED;
++}
++
+ void SCULPT_OT_cloth_filter(wmOperatorType *ot)
+ {
+   ot->name = "Filter Cloth";
+@@ -2532,6 +2587,7 @@ void SCULPT_OT_cloth_filter(wmOperatorType *ot)
+ 
+   ot->invoke = sculpt_cloth_filter_invoke;
+   ot->modal = sculpt_cloth_filter_modal;
++  ot->exec = sculpt_cloth_filter_exec;
+   ot->poll = sculpt_mode_poll;
+ 
+   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
+@@ -2585,6 +2641,11 @@ void SCULPT_OT_cloth_filter(wmOperatorType *ot)
+                              false,
+                              "Use Collisions",
+                              "Collide with other collider objects in the scene");
++
++  /* iOS: says that this build runs the filter from "event_history" (#sculpt_cloth_filter_exec),
++   * gives exec strokes their spacing factor and keeps the cursor location without a cursor. */
++  PropertyRNA *prop = RNA_def_boolean(ot->srna, "replay", true, "", "");
++  RNA_def_property_flag(prop, PROP_HIDDEN | PROP_SKIP_SAVE);
+ }
+ 
+ }  // namespace blender::ed::sculpt_paint::cloth
+diff --git a/source/blender/editors/sculpt_paint/mesh/sculpt_filter_mesh.cc b/source/blender/editors/sculpt_paint/mesh/sculpt_filter_mesh.cc
+index b4df5d34..18ecfe4c 100644
+--- a/source/blender/editors/sculpt_paint/mesh/sculpt_filter_mesh.cc
++++ b/source/blender/editors/sculpt_paint/mesh/sculpt_filter_mesh.cc
+@@ -2298,7 +2298,8 @@ static void sculpt_mesh_update_strength(wmOperator *op,
+ {
+   const float len = prev_press_mouse[0] - mouse[0];
+ 
+-  float filter_strength = ss.filter_cache->start_filter_strength * -len * 0.001f * UI_SCALE_FAC;
++  float filter_strength = ss.filter_cache->start_filter_strength * -len * 0.001f *
++                          (UI_SCALE_FAC > 0.0f ? UI_SCALE_FAC : 1.0f);
+   RNA_float_set(op->ptr, "strength", filter_strength);
+ }
+ static void sculpt_mesh_filter_apply_with_history(bContext *C, wmOperator *op)
+diff --git a/source/blender/editors/sculpt_paint/mesh/sculpt_intern.hh b/source/blender/editors/sculpt_paint/mesh/sculpt_intern.hh
+index 51532e33..ce18d79d 100644
+--- a/source/blender/editors/sculpt_paint/mesh/sculpt_intern.hh
++++ b/source/blender/editors/sculpt_paint/mesh/sculpt_intern.hh
+@@ -995,6 +995,7 @@ void mask_overlay_check(bContext &C, wmOperator &op);
+ void face_set_overlay_check(bContext &C, wmOperator &op);
+ 
+ void SCULPT_OT_set_pivot_position(wmOperatorType *ot);
++void SCULPT_OT_pivot_to_cursor(wmOperatorType *ot);
+ void SCULPT_OT_paint_mask_extract(wmOperatorType *ot);
+ void SCULPT_OT_face_set_extract(wmOperatorType *ot);
+ void SCULPT_OT_paint_mask_slice(wmOperatorType *ot);
+diff --git a/source/blender/editors/sculpt_paint/mesh/sculpt_ops.cc b/source/blender/editors/sculpt_paint/mesh/sculpt_ops.cc
+index 109670a4..6233e7e5 100644
+--- a/source/blender/editors/sculpt_paint/mesh/sculpt_ops.cc
++++ b/source/blender/editors/sculpt_paint/mesh/sculpt_ops.cc
+@@ -1512,6 +1512,7 @@ void operatortypes_sculpt()
+   WM_operatortype_append(filter::SCULPT_OT_mesh_filter);
+   WM_operatortype_append(mask::SCULPT_OT_mask_filter);
+   WM_operatortype_append(SCULPT_OT_set_pivot_position);
++  WM_operatortype_append(SCULPT_OT_pivot_to_cursor);
+   WM_operatortype_append(face_set::SCULPT_OT_face_sets_create);
+   WM_operatortype_append(face_set::SCULPT_OT_face_set_change_visibility);
+   WM_operatortype_append(face_set::SCULPT_OT_face_sets_randomize_colors);
+diff --git a/source/blender/editors/sculpt_paint/mesh/sculpt_transform.cc b/source/blender/editors/sculpt_paint/mesh/sculpt_transform.cc
+index 5c1de71c..32bf45a9 100644
+--- a/source/blender/editors/sculpt_paint/mesh/sculpt_transform.cc
++++ b/source/blender/editors/sculpt_paint/mesh/sculpt_transform.cc
+@@ -1039,4 +1039,31 @@ void SCULPT_OT_set_pivot_position(wmOperatorType *ot)
+                 10000.0f);
+ }
+ 
++/* iOS: the pivot is drawn by the transform gizmo and kept nowhere a script can read. This puts the
++ * scene's 3D cursor on it, for a caller that keeps the cursor and puts it back. */
++static wmOperatorStatus pivot_to_cursor_exec(bContext *C, wmOperator * /*op*/)
++{
++  Object &ob = *CTX_data_active_object(C);
++  Scene &scene = *CTX_data_scene(C);
++  if (!ob.runtime->sculpt_session) {
++    return OPERATOR_CANCELLED;
++  }
++  const float3 world = math::transform_point(ob.object_to_world(),
++                                             ob.runtime->sculpt_session->pivot_pos);
++  copy_v3_v3(scene.cursor.location, world);
++  return OPERATOR_FINISHED;
++}
++
++void SCULPT_OT_pivot_to_cursor(wmOperatorType *ot)
++{
++  ot->name = "Cursor to Pivot";
++  ot->idname = "SCULPT_OT_pivot_to_cursor";
++  ot->description = "Puts the 3D cursor on the sculpt transform pivot";
++
++  ot->exec = pivot_to_cursor_exec;
++  ot->poll = sculpt_mode_poll;
++
++  ot->flag = OPTYPE_INTERNAL;
++}
++
+ }  // namespace blender::ed::sculpt_paint
+diff --git a/source/blender/editors/sculpt_paint/paint_intern.hh b/source/blender/editors/sculpt_paint/paint_intern.hh
+index 4c43e784..7dd48c58 100644
+--- a/source/blender/editors/sculpt_paint/paint_intern.hh
++++ b/source/blender/editors/sculpt_paint/paint_intern.hh
+@@ -148,6 +148,8 @@ struct PaintStroke : NonCopyable, NonMovable {
+   bool stroke_over_mesh_ = false;
+   /* space distance covered so far */
+   float stroke_distance_ = 0.0f;
++  /* iOS: whether #exec has yet to give its first dab. */
++  bool exec_first_step_ = true;
+ 
+   /* Set whether any stroke step has yet occurred
+    * e.g. in sculpt mode, stroke doesn't start until cursor
+diff --git a/source/blender/editors/sculpt_paint/paint_stroke.cc b/source/blender/editors/sculpt_paint/paint_stroke.cc
+index b6c73996..10cc3816 100644
+--- a/source/blender/editors/sculpt_paint/paint_stroke.cc
++++ b/source/blender/editors/sculpt_paint/paint_stroke.cc
+@@ -1641,6 +1641,14 @@ wmOperatorStatus PaintStroke::exec(bContext *C, wmOperator *op)
+     float2 mval;
+     RNA_float_get_array(&itemptr, "mouse_event", mval);
+ 
++    if (exec_first_step_ && G.background) {
++      /* iOS: the brush cursor follows the mouse to where the stroke starts, and leaves the rake's
++       * last position there (#paint_calculate_rake_rotation, from the cursor's drawing). With no
++       * cursor, a brush with a square tip would start turned towards wherever the last stroke
++       * ended. */
++      copy_v2_v2(this->paint->runtime->last_rake, mval);
++    }
++
+     if (!stroke_started_) {
+       stroke_started_ = this->test_start(op, mval);
+     }
+@@ -1651,14 +1659,83 @@ wmOperatorStatus PaintStroke::exec(bContext *C, wmOperator *op)
+ 
+     /* This mimics `add_step` to update various properties on PaintRuntime. */
+     const float pressure = RNA_float_get(&itemptr, "pressure");
++
++    /* iOS: each element is a dab the caller has already spaced. Give it what `space_stroke`
++     * gives a dab it places: the strength factor for the spacing (Adjust Strength for Spacing)
++     * and the distance travelled. */
++    {
++      const Brush &brush = *this->brush;
++      bke::PaintRuntime *paint_runtime = this->paint->runtime;
++      const bool spaced = paint_space_stroke_enabled(brush, mode) ||
++                          brush.stroke_method == BRUSH_STROKE_LINE;
++      const bool scene_spacing = paint_stroke_use_scene_spacing(brush, mode);
++      float3 world_space_position(0.0f);
++      bool hit = false;
++      if (scene_spacing) {
++        hit = this->get_location(world_space_position, mval, original_);
++        if (hit) {
++          world_space_position = math::transform_point(this->vc.obact->object_to_world(),
++                                                       world_space_position);
++        }
++      }
++      if (exec_first_step_) {
++        if (spaced) {
++          paint_runtime->overlap_factor = paint_stroke_integrate_overlap(brush, 1.0);
++        }
++      }
++      else {
++        const float length = scene_spacing ?
++                                 (hit ? math::distance(world_space_position,
++                                                       last_world_space_position_) :
++                                        0.0f) :
++                                 math::distance(mval, this->last_mouse_position);
++        if (spaced) {
++          float factor = 1.0f;
++          if (length > 0.0f) {
++            const float no_pressure_spacing = paint_space_stroke_spacing_no_pressure(
++                this->vc, this->paint, &brush, last_world_space_position_, zoom_2d_);
++            const float spacing = paint_space_stroke_spacing_variable(this->vc,
++                                                                      this->paint,
++                                                                      &brush,
++                                                                      last_world_space_position_,
++                                                                      zoom_2d_,
++                                                                      last_pressure_,
++                                                                      last_pressure_,
++                                                                      pressure - last_pressure_,
++                                                                      length);
++            factor = spacing / no_pressure_spacing;
++          }
++          paint_runtime->overlap_factor = paint_stroke_integrate_overlap(brush, factor);
++        }
++        stroke_distance_ += length / zoom_2d_;
++      }
++      this->last_mouse_position = mval;
++      last_pressure_ = pressure;
++      if (hit) {
++        last_world_space_position_ = world_space_position;
++      }
++      exec_first_step_ = false;
++    }
+     float2 mouse_out = paint_stroke_jitter_pos(
+         this->paint, mode, *this->brush, pressure, stroke_mode_, zoom_2d_, mval);
+ 
+     /* TODO: This process misses updating some values at the moment, see `add_step` */
+     float3 dummy_location;
+     bool dummy_is_set;
+-    this->update(C, *this->brush, mode, mval, mouse_out, pressure, dummy_location, &dummy_is_set);
++    const bool hit = this->update(
++        C, *this->brush, mode, mval, mouse_out, pressure, dummy_location, &dummy_is_set);
+     RNA_float_set_array(&itemptr, "mouse", mouse_out);
++    if (G.background) {
++      /* iOS: as `add_step`, which makes no dab where this fails (off the mesh, or a square tip
++       * whose direction is not known yet). */
++      this->paint->runtime->last_hit = hit;
++      if (dummy_is_set) {
++        copy_v3_v3(this->paint->runtime->last_location, dummy_location);
++      }
++      if (!hit) {
++        continue;
++      }
++    }
+ 
+     if (override_location) {
+       float3 location;
