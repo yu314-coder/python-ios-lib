@@ -1,19 +1,22 @@
 diff --git a/source/blender/editors/sculpt_paint/mesh/sculpt.cc b/source/blender/editors/sculpt_paint/mesh/sculpt.cc
-index 29f6b778..6b67e48f 100644
+index 29f6b778..a5ef0fd9 100644
 --- a/source/blender/editors/sculpt_paint/mesh/sculpt.cc
 +++ b/source/blender/editors/sculpt_paint/mesh/sculpt.cc
-@@ -3553,7 +3553,9 @@ static void do_brush_action(const Depsgraph &depsgraph,
-    * TODO: See #141417
-    */
-   const bool external_engine = ss.rv3d && ss.rv3d->view_render != nullptr;
--  if (external_engine) {
-+  /* iOS: nothing draws the Paint BVH here, and it is the drawing between a stroke's mouse moves
-+   * that brings the normals up to date for the next dab. */
-+  if (external_engine || G.background) {
-     bke::pbvh::Tree &pbvh = *bke::object::pbvh_get(ob);
-     bke::pbvh::update_normals(depsgraph, ob, pbvh);
+@@ -3524,6 +3524,13 @@ static void do_brush_action(const Depsgraph &depsgraph,
+     }
    }
-@@ -5921,6 +5923,12 @@ bool SculptPaintStroke::test_start(wmOperator *op, const float mouse[2])
+ 
++  if (G.background) {
++    /* iOS: nothing draws the Paint BVH here, and it is the drawing between a stroke's mouse moves
++     * that brings the normals up to date for the next dab: before its plane is sampled and
++     * before the nodes it reaches first are kept for undo. */
++    bke::pbvh::update_normals(depsgraph, ob, *bke::object::pbvh_get(ob));
++  }
++
+   const brushes::CursorSampleResult cursor_sample_result = calc_brush_node_mask(
+       depsgraph, ob, brush, memory);
+   const IndexMask node_mask = cursor_sample_result.node_mask;
+@@ -5921,6 +5928,12 @@ bool SculptPaintStroke::test_start(wmOperator *op, const float mouse[2])
  
      ED_view3d_init_mats_rv3d(&ob, this->vc.rv3d);
  
@@ -263,6 +266,29 @@ index 5c1de71c..32bf45a9 100644
 +}
 +
  }  // namespace blender::ed::sculpt_paint
+diff --git a/source/blender/editors/sculpt_paint/mesh/sculpt_trim.cc b/source/blender/editors/sculpt_paint/mesh/sculpt_trim.cc
+index 1ca20f60..ae3b11c8 100644
+--- a/source/blender/editors/sculpt_paint/mesh/sculpt_trim.cc
++++ b/source/blender/editors/sculpt_paint/mesh/sculpt_trim.cc
+@@ -18,6 +18,7 @@
+ 
+ #include "BKE_brush.hh"
+ #include "BKE_context.hh"
++#include "BKE_global.hh"
+ #include "BKE_layer.hh"
+ #include "BKE_lib_id.hh"
+ #include "BKE_mesh.hh"
+@@ -759,7 +760,9 @@ static void initialize_cursor_info(bContext &C,
+   const float mval_fl[2] = {float(mval[0]), float(mval[1])};
+ 
+   TrimOperation *trim_operation = reinterpret_cast<TrimOperation *>(gesture_data.operation);
+-  const std::optional<CursorGeometryInfo> cgi = cursor_geometry_info_update(&C, mval_fl, false);
++  /* iOS: with no brush cursor drawn, its update is made here too: the depth of a trim made at the
++   * cursor's depth is the cursor's radius (#SculptSession::cursor_radius). */
++  const std::optional<CursorGeometryInfo> cgi = cursor_geometry_info_update(&C, mval_fl, G.background);
+ 
+   trim_operation->initial_hit = cgi.has_value();
+   if (trim_operation->initial_hit) {
 diff --git a/source/blender/editors/sculpt_paint/paint_intern.hh b/source/blender/editors/sculpt_paint/paint_intern.hh
 index 4c43e784..7dd48c58 100644
 --- a/source/blender/editors/sculpt_paint/paint_intern.hh
