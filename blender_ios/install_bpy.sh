@@ -9,7 +9,7 @@ DEST=../app_packages/site-packages/bpy/__init__.so
 TMP=build/__init__.new.so
 cp "$NEW" "$TMP"
 install_name_tool -change @rpath/libusd_ms.dylib @rpath/libusd_ms.framework/libusd_ms "$TMP" 2>/dev/null
-python3 patch_oidn_tile.py "$TMP" 1048576
+python3 patch_oidn_tile.py "$TMP" 262144
 codesign -f -s - "$TMP" 2>/dev/null
 otool -L "$TMP" | grep -q "@rpath/libusd_ms.framework/libusd_ms" || { echo "USD reference not retargeted" >&2; exit 1; }
 cp "$TMP" "$DEST"
