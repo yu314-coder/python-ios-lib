@@ -1,5 +1,5 @@
 diff --git a/source/blender/editors/sculpt_paint/mesh/sculpt.cc b/source/blender/editors/sculpt_paint/mesh/sculpt.cc
-index 29f6b778..a5ef0fd9 100644
+index 29f6b778..b428aad2 100644
 --- a/source/blender/editors/sculpt_paint/mesh/sculpt.cc
 +++ b/source/blender/editors/sculpt_paint/mesh/sculpt.cc
 @@ -3524,6 +3524,13 @@ static void do_brush_action(const Depsgraph &depsgraph,
@@ -16,7 +16,23 @@ index 29f6b778..a5ef0fd9 100644
    const brushes::CursorSampleResult cursor_sample_result = calc_brush_node_mask(
        depsgraph, ob, brush, memory);
    const IndexMask node_mask = cursor_sample_result.node_mask;
-@@ -5921,6 +5928,12 @@ bool SculptPaintStroke::test_start(wmOperator *op, const float mouse[2])
+@@ -5427,6 +5434,15 @@ void flush_update_done(ViewContext &vc,
+    * expensive depsgraph tag to update geometry. */
+   const Mesh &mesh = *id_cast<Mesh *>(ob.data);
+ 
++  if (G.background && update_type == UpdateType::Position && vc.depsgraph) {
++    /* iOS: nothing draws the Paint BVH here, and drawing is what brings the mesh's face and
++     * vertex normals up to date after a stroke. Left as they were, whoever reads them next shades
++     * what the stroke moved by the normals it had before. */
++    if (bke::pbvh::Tree *pbvh = bke::object::pbvh_get(ob)) {
++      bke::pbvh::update_normals(*vc.depsgraph, ob, *pbvh);
++    }
++  }
++
+   /* Always needed for linked duplicates. */
+   bool need_tag = ID_REAL_USERS(&mesh.id) > 1;
+ 
+@@ -5921,6 +5937,12 @@ bool SculptPaintStroke::test_start(wmOperator *op, const float mouse[2])
  
      ED_view3d_init_mats_rv3d(&ob, this->vc.rv3d);
  
