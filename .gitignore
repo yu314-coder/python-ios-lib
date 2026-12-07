@@ -4,7 +4,7 @@
 .Spotlight-V100
 .Trashes
 
-# Claude Code agent state (per-project scratch, not source)
+# Local tool state (per-project scratch, not source)
 .claude/
 
 # App source (Swift/Xcode) — this repo is libraries only
@@ -167,3 +167,16 @@ matplotlib_ios/buildenv/
 onnxruntime_ios/src/
 onnxruntime_ios/build_ios/
 app_packages/site-packages/pyarrow/dataset.py.real
+
+# Tests, benchmarks and their outputs stay local: the repo carries what a
+# user builds with and loads.
+/manim_*test.py
+/test_*.py
+/benchmark_*.py
+/interpreter_tests/
+/tests/
+/cairo(metal)/tests/
+/cairo(metal)/python/test_*.py
+/cairo(metal)/python/*_out.png
+/cairo(metal)/python/ctm_test.png
+/scripts/appstore/test-wrap-*.sh
