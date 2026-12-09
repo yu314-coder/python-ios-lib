@@ -135,7 +135,7 @@ public enum BlenderLib {
     /// Expected sizes of the decompressed binaries. Hard-coded so we can
     /// cheaply detect partial / corrupted files without re-decompressing.
     /// Re-run `scripts/repack-bpy-so.swift` and update these if bpy is rebuilt.
-    private static let expectedModuleSize: UInt64 = 233_820_064
+    private static let expectedModuleSize: UInt64 = 233_820_400
     private static let expectedUsdSize: UInt64 = 68_866_848
 
     /// LZMA decompression via `Compression.framework` (zero added deps — the

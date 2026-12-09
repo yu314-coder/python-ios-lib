@@ -128,6 +128,114 @@ index 29f6b778..6e3b4428 100644
    prop = RNA_def_boolean(ot->srna,
                           "ignore_background_click",
                           false,
+diff --git a/source/blender/editors/sculpt_paint/mesh/sculpt_boundary.cc b/source/blender/editors/sculpt_paint/mesh/sculpt_boundary.cc
+index 0bfdce78..803d3144 100644
+--- a/source/blender/editors/sculpt_paint/mesh/sculpt_boundary.cc
++++ b/source/blender/editors/sculpt_paint/mesh/sculpt_boundary.cc
+@@ -519,7 +519,18 @@ static void edit_data_init_mesh(OffsetIndices<int> faces,
+ 
+         /* Check the distance using the vertex that was propagated from the initial vertex that
+          * was used to initialize the boundary. */
+-        if (boundary.edit_info.original_vertex_i[from_v] == initial_vert_i) {
++        if (boundary.ios_virtual) {
++          /* Every vertex descends from the one under the brush, so the edge lengths cannot be
++           * summed as below (that reached the radius in a step or two): the front's distance
++           * is how far it has got from that vertex. */
++          const float reached = math::distance(boundary.initial_vert_position,
++                                               vert_positions[neighbor]);
++          if (reached > accum_distance) {
++            accum_distance = reached;
++            boundary.pivot_position = vert_positions[neighbor];
++          }
++        }
++        else if (boundary.edit_info.original_vertex_i[from_v] == initial_vert_i) {
+           boundary.pivot_position = vert_positions[neighbor];
+           accum_distance += math::distance(vert_positions[from_v], boundary.pivot_position);
+         }
+@@ -2895,6 +2906,19 @@ static void do_smooth_brush(const Depsgraph &depsgraph,
+ static float displacement_from_grab_delta_get(const SculptSession &ss,
+                                               const SculptBoundary &boundary)
+ {
++  if (boundary.ios_virtual) {
++    /* No edge to pull away from: the amount is the drag across the screen, to the right or up
++     * for one way and to the left or down for the other. */
++    const float3 view = math::normalize(ss.cache->view_normal_symm);
++    float3 right = math::cross(float3(0.0f, 0.0f, 1.0f), view);
++    if (math::length_squared(right) < 1e-6f) {
++      right = float3(1.0f, 0.0f, 0.0f);
++    }
++    right = math::normalize(right);
++    const float3 up = math::cross(view, right);
++    return math::dot(ss.cache->grab_delta_symm, right) + math::dot(ss.cache->grab_delta_symm, up);
++  }
++
+   float4 plane;
+   const float3 normal = math::normalize(ss.cache->initial_location_symm - boundary.pivot_position);
+   plane_from_point_normal_v3(plane, ss.cache->initial_location_symm, normal);
+@@ -3138,6 +3162,14 @@ static void init_boundary_mesh(const Depsgraph &depsgraph,
+         break;
+       case BRUSH_BOUNDARY_DEFORM_TWIST:
+         twist_data_init_mesh(positions_eval, *ss.cache->boundaries[symm_area]);
++        if (ss.cache->boundaries[symm_area]->ios_virtual) {
++          /* Around the surface's normal where the brush was put down: an edge's twist turns
++           * about the line into the mesh, which here would be an arbitrary tangent. */
++          SculptBoundary &virtual_boundary = *ss.cache->boundaries[symm_area];
++          virtual_boundary.twist.pivot_position = virtual_boundary.initial_vert_position;
++          virtual_boundary.twist.rotation_axis = math::normalize(
++              vert_normals[virtual_boundary.initial_vert_i]);
++        }
+         break;
+       case BRUSH_BOUNDARY_DEFORM_INFLATE:
+       case BRUSH_BOUNDARY_DEFORM_GRAB:
+@@ -3460,7 +3492,32 @@ std::unique_ptr<SculptBoundary> data_init_mesh(const Depsgraph &depsgraph,
+       radius);
+ 
+   if (!boundary_initial_vert) {
+-    return nullptr;
++    /* iOS (Blender Local): no open edge within the radius, which on a closed mesh is always.
++     * Blender stops here and the brush does nothing; the user asked for a brush that works
++     * wherever it is put down (2026-12-10). The vertex under the cursor becomes the boundary:
++     * the deformation is strongest there and falls off over the brush's radius, as it does
++     * from a real edge. */
++    if (!hide_vert.is_empty() && hide_vert[initial_vert]) {
++      return nullptr;
++    }
++    std::unique_ptr<SculptBoundary> boundary = std::make_unique<SculptBoundary>();
++    *boundary = {};
++    boundary->ios_virtual = true;
++    boundary->initial_vert_i = initial_vert;
++    boundary->initial_vert_position = positions_eval[initial_vert];
++    boundary->verts.append(initial_vert);
++    boundary->distance.add(initial_vert, 0.0f);
++    const float boundary_radius = brush ? radius * (1.0f + brush->boundary_offset) : radius;
++    edit_data_init_mesh(faces,
++                        corner_verts,
++                        vert_to_face_map,
++                        positions_eval,
++                        hide_vert,
++                        hide_poly,
++                        initial_vert,
++                        boundary_radius,
++                        *boundary);
++    return boundary;
+   }
+ 
+   /* Starting from a vertex that is the limit of a boundary is ambiguous, so return nullptr instead
+diff --git a/source/blender/editors/sculpt_paint/mesh/sculpt_boundary.hh b/source/blender/editors/sculpt_paint/mesh/sculpt_boundary.hh
+index e21dbaad..7133f7b4 100644
+--- a/source/blender/editors/sculpt_paint/mesh/sculpt_boundary.hh
++++ b/source/blender/editors/sculpt_paint/mesh/sculpt_boundary.hh
+@@ -65,6 +65,10 @@ struct SculptBoundary {
+    * brush effects. */
+   float3 initial_vert_position;
+ 
++  /* iOS (Blender Local): no open edge within the brush's radius, so the vertex under the cursor
++   * stands in for one (`data_init_mesh`). Blender proper does nothing there. */
++  bool ios_virtual = false;
++
+   /* Maximum number of topology steps that were calculated from the boundary. */
+   int max_propagation_steps;
+ 
 diff --git a/source/blender/editors/sculpt_paint/mesh/sculpt_cloth.cc b/source/blender/editors/sculpt_paint/mesh/sculpt_cloth.cc
 index 1852635c..d47479bb 100644
 --- a/source/blender/editors/sculpt_paint/mesh/sculpt_cloth.cc
