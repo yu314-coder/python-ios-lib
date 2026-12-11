@@ -1,3 +1,195 @@
+diff --git a/source/blender/editors/sculpt_paint/mesh/paint_vertex.cc b/source/blender/editors/sculpt_paint/mesh/paint_vertex.cc
+index 4239fc5f..e3cf0488 100644
+--- a/source/blender/editors/sculpt_paint/mesh/paint_vertex.cc
++++ b/source/blender/editors/sculpt_paint/mesh/paint_vertex.cc
+@@ -2110,8 +2110,73 @@ static wmOperatorStatus vpaint_invoke(bContext *C, wmOperator *op, const wmEvent
+   return OPERATOR_RUNNING_MODAL;
+ }
+ 
++/* iOS: the stroke a caller is making piece by piece (the operator's `open` property), as
++ * #SCULPT_OT_brush_stroke keeps one. Without Accumulate a stroke never takes a vertex past the
++ * brush's strength, so the pieces of a finger's stroke made as strokes of their own add up to
++ * more than the one stroke: kept between calls it is that one stroke, and nothing has to be
++ * undone and painted again with the points that came after. */
++static VertexPaintStroke *ios_open_stroke = nullptr;
++static Object *ios_open_object = nullptr;
++
++/* Whether what the open stroke was started on is still there: an undo, a file or a mode change
++ * since leaves a session without the stroke's cache. */
++static bool ios_open_stroke_valid(bContext *C)
++{
++  Object *ob = CTX_data_active_object(C);
++  return ob != nullptr && ob == ios_open_object && ob->mode == OB_MODE_VERTEX_PAINT &&
++         ob->runtime->sculpt_session != nullptr && ob->runtime->sculpt_session->cache != nullptr;
++}
++
++static void ios_open_stroke_close(bContext *C)
++{
++  VertexPaintStroke *stroke = ios_open_stroke;
++  ios_open_stroke = nullptr;
++  if (stroke == nullptr) {
++    return;
++  }
++  if (ios_open_stroke_valid(C)) {
++    if (stroke->has_started()) {
++      stroke->finish(C);
++    }
++    else {
++      stroke->cancel(C);
++    }
++  }
++  ios_open_object = nullptr;
++  MEM_delete(stroke);
++}
++
+ static wmOperatorStatus vpaint_exec(bContext *C, wmOperator *op)
+ {
++  PropertyRNA *open_prop = RNA_struct_find_property(op->ptr, "open");
++  const int open = open_prop ? RNA_property_int_get(op->ptr, open_prop) : 0;
++  if (open != 0) {
++    /* 1: these elements, and the stroke stays open. 2: these elements (or none), and it ends. */
++    if (ios_open_stroke != nullptr && !ios_open_stroke_valid(C)) {
++      ios_open_stroke_close(C);
++    }
++    VertexPaintStroke *stroke = ios_open_stroke;
++    if (stroke == nullptr) {
++      stroke = MEM_new<VertexPaintStroke>(__func__, C, op, 0);
++      vwpaint::init_stroke(
++          *op, *stroke->bmain_, *stroke->paint, *stroke->depsgraph, *stroke->object);
++      ios_open_stroke = stroke;
++      ios_open_object = stroke->object;
++    }
++    op->customdata = stroke;
++    stroke->exec(C, op, true);
++    op->customdata = nullptr;
++    const bool started = stroke->has_started();
++    if (open == 2 || !started) {
++      /* A stroke that has not come onto the mesh yet is given up: the next call starts it. */
++      ios_open_stroke_close(C);
++      return started ? OPERATOR_FINISHED : OPERATOR_CANCELLED;
++    }
++    return OPERATOR_FINISHED;
++  }
++  /* A stroke left open is ended before another is made. */
++  ios_open_stroke_close(C);
++
+   VertexPaintStroke *stroke = MEM_new<VertexPaintStroke>(__func__, C, op, 0);
+   op->customdata = stroke;
+ 
+@@ -2158,6 +2223,17 @@ void PAINT_OT_vertex_paint(wmOperatorType *ot)
+       "Override the given \"location\" array by recalculating object space positions from the "
+       "provided \"mouse_event\" positions");
+   RNA_def_property_flag(prop, PROP_HIDDEN | PROP_SKIP_SAVE);
++
++  prop = RNA_def_int(ot->srna,
++                     "open",
++                     0,
++                     0,
++                     2,
++                     "Open",
++                     "iOS: 1 keeps the stroke open for the next call to go on with, 2 ends it",
++                     0,
++                     2);
++  RNA_def_property_flag(prop, PROP_HIDDEN | PROP_SKIP_SAVE);
+ }
+ 
+ /** \} */
+diff --git a/source/blender/editors/sculpt_paint/mesh/paint_weight.cc b/source/blender/editors/sculpt_paint/mesh/paint_weight.cc
+index 4abadf26..662f4444 100644
+--- a/source/blender/editors/sculpt_paint/mesh/paint_weight.cc
++++ b/source/blender/editors/sculpt_paint/mesh/paint_weight.cc
+@@ -1964,8 +1964,73 @@ static wmOperatorStatus wpaint_invoke(bContext *C, wmOperator *op, const wmEvent
+   return OPERATOR_RUNNING_MODAL;
+ }
+ 
++/* iOS: the stroke a caller is making piece by piece (the operator's `open` property), as
++ * #SCULPT_OT_brush_stroke keeps one. Without Accumulate a stroke never takes a vertex past the
++ * brush's strength, so the pieces of a finger's stroke made as strokes of their own add up to
++ * more than the one stroke: kept between calls it is that one stroke, and nothing has to be
++ * undone and painted again with the points that came after. */
++static WeightPaintStroke *ios_open_stroke = nullptr;
++static Object *ios_open_object = nullptr;
++
++/* Whether what the open stroke was started on is still there: an undo, a file or a mode change
++ * since leaves a session without the stroke's cache. */
++static bool ios_open_stroke_valid(bContext *C)
++{
++  Object *ob = CTX_data_active_object(C);
++  return ob != nullptr && ob == ios_open_object && ob->mode == OB_MODE_WEIGHT_PAINT &&
++         ob->runtime->sculpt_session != nullptr && ob->runtime->sculpt_session->cache != nullptr;
++}
++
++static void ios_open_stroke_close(bContext *C)
++{
++  WeightPaintStroke *stroke = ios_open_stroke;
++  ios_open_stroke = nullptr;
++  if (stroke == nullptr) {
++    return;
++  }
++  if (ios_open_stroke_valid(C)) {
++    if (stroke->has_started()) {
++      stroke->finish(C);
++    }
++    else {
++      stroke->cancel(C);
++    }
++  }
++  ios_open_object = nullptr;
++  MEM_delete(stroke);
++}
++
+ static wmOperatorStatus wpaint_exec(bContext *C, wmOperator *op)
+ {
++  PropertyRNA *open_prop = RNA_struct_find_property(op->ptr, "open");
++  const int open = open_prop ? RNA_property_int_get(op->ptr, open_prop) : 0;
++  if (open != 0) {
++    /* 1: these elements, and the stroke stays open. 2: these elements (or none), and it ends. */
++    if (ios_open_stroke != nullptr && !ios_open_stroke_valid(C)) {
++      ios_open_stroke_close(C);
++    }
++    WeightPaintStroke *stroke = ios_open_stroke;
++    if (stroke == nullptr) {
++      stroke = MEM_new<WeightPaintStroke>(__func__, C, op, 0);
++      vwpaint::init_stroke(
++          *op, *stroke->bmain_, *stroke->paint, *stroke->depsgraph, *stroke->object);
++      ios_open_stroke = stroke;
++      ios_open_object = stroke->object;
++    }
++    op->customdata = stroke;
++    stroke->exec(C, op, true);
++    op->customdata = nullptr;
++    const bool started = stroke->has_started();
++    if (open == 2 || !started) {
++      /* A stroke that has not come onto the mesh yet is given up: the next call starts it. */
++      ios_open_stroke_close(C);
++      return started ? OPERATOR_FINISHED : OPERATOR_CANCELLED;
++    }
++    return OPERATOR_FINISHED;
++  }
++  /* A stroke left open is ended before another is made. */
++  ios_open_stroke_close(C);
++
+   WeightPaintStroke *stroke = MEM_new<WeightPaintStroke>(__func__, C, op, 0);
+   op->customdata = stroke;
+ 
+@@ -2012,6 +2077,17 @@ void PAINT_OT_weight_paint(wmOperatorType *ot)
+       "Override the given \"location\" array by recalculating object space positions from the "
+       "provided \"mouse_event\" positions");
+   RNA_def_property_flag(prop, PROP_HIDDEN | PROP_SKIP_SAVE);
++
++  prop = RNA_def_int(ot->srna,
++                     "open",
++                     0,
++                     0,
++                     2,
++                     "Open",
++                     "iOS: 1 keeps the stroke open for the next call to go on with, 2 ends it",
++                     0,
++                     2);
++  RNA_def_property_flag(prop, PROP_HIDDEN | PROP_SKIP_SAVE);
+ }
+ 
+ /** \} */
 diff --git a/source/blender/editors/sculpt_paint/mesh/sculpt.cc b/source/blender/editors/sculpt_paint/mesh/sculpt.cc
 index 29f6b778..6e3b4428 100644
 --- a/source/blender/editors/sculpt_paint/mesh/sculpt.cc
